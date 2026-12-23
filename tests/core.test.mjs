@@ -6,6 +6,7 @@ import {
   GroupCoalescer,
   cleanReplyText,
   extractMentionedHandles,
+  extractReactionDirective,
   formatRoomContext,
   isInternalNotice,
   isMentioned,
@@ -137,5 +138,41 @@ describe("bbchat-goose core", () => {
     assert.equal(guard.allow("r1", 1000), true);
     assert.equal(guard.allow("r1", 2000), true);
     assert.equal(guard.allow("r1", 3000), false);
+  });
+
+  it("extracts [[REACT:...]] directives cleanly and respects busy/typing holds in coalescer", async () => {
+    const r1 = extractReactionDirective("[[REACT:👍]]");
+    assert.deepEqual(r1.reaction, { emoji: "👍", shortcode: "thumbsup" });
+    assert.equal(r1.remainingText, "");
+
+    const r2 = extractReactionDirective("[[REACT:white_check_mark]]");
+    assert.deepEqual(r2.reaction, { emoji: "✅", shortcode: "white_check_mark" });
+    assert.equal(r2.remainingText, "");
+
+    const r3 = extractReactionDirective("Normal reply");
+    assert.equal(r3.reaction, null);
+    assert.equal(r3.remainingText, "Normal reply");
+
+    // Busy + typing-hold behavior
+    let peerTyping = true;
+    const flushed = [];
+    const c = new GroupCoalescer(40, (_k, items) => flushed.push(items), {
+      typingHoldMaxMs: 300,
+      typingStepMs: 40,
+      isPeerTyping: () => peerTyping,
+    });
+    c.markBusy("room1");
+    c.push("room1", "m1");
+    c.push("room1", "m2");
+    assert.equal(flushed.length, 0);
+    c.markIdle("room1");
+    await new Promise((r) => setTimeout(r, 60));
+    // Still held because peerTyping === true
+    assert.equal(flushed.length, 0);
+    peerTyping = false;
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(flushed.length, 1);
+    assert.deepEqual(flushed[0], ["m1", "m2"]);
+    c.clear();
   });
 });

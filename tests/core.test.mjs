@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  BurstGuard,
+  GroupCoalescer,
+  cleanReplyText,
+  extractMentionedHandles,
+  formatRoomContext,
+  isInternalNotice,
+  isMentioned,
+  isSilentNoReply,
+  markdownToRichText,
+  parseGooseStreamJson,
+  toGooseSessionName,
+} from "../src/core.mjs";
+
+describe("bbchat-goose core", () => {
+  it("suppresses NO_REPLY variants and strips <think> tags", () => {
+    assert.equal(isSilentNoReply("NO_REPLY"), true);
+    assert.equal(isSilentNoReply("[[NO_REPLY]]"), true);
+    assert.equal(isSilentNoReply("  `NO_REPLY`  "), true);
+    assert.equal(isSilentNoReply("<think>stay quiet</think>\nNO_REPLY"), true);
+    assert.equal(isSilentNoReply("   "), true);
+    assert.equal(isSilentNoReply("Hello Alice!"), false);
+    assert.equal(cleanReplyText("<think>plan</think>Hello!"), "Hello!");
+  });
+
+  it("suppresses compaction, health, gateway, and provider error notices without false positives", () => {
+    assert.equal(isInternalNotice("Compressing context..."), true);
+    assert.equal(isInternalNotice("Compressing context...\n\nContext compacted."), true);
+    assert.equal(isInternalNotice("Unable to compact context."), true);
+    assert.equal(isInternalNotice("⚠️ Hermes is shutting down — your current task will be interrupted."), true);
+    assert.equal(isInternalNotice("♻️ Gateway online — Hermes is back and ready."), true);
+    assert.equal(
+      isInternalNotice("⚠️ Error: Cannot reach the model provider at https://openrouter.ai.\nDetail"),
+      true,
+    );
+    assert.equal(
+      isInternalNotice("The model request failed. Check the provider configuration or service status."),
+      true,
+    );
+    assert.equal(isInternalNotice("Compressing context in Python AST transforms is neat."), false);
+    assert.equal(isInternalNotice("Good morning!"), false);
+  });
+
+  it("parses Goose run --output-format stream-json NDJSON cleanly", () => {
+    const sample = [
+      '{"type":"message","message":{"id":"m1","role":"assistant","created":1735000000,"content":[{"type":"text","text":"Let me check..."},{"type":"toolRequest","id":"t1","toolCall":{"status":"success","value":{"name":"read","arguments":{}}}}]}}',
+      '{"type":"message","message":{"id":"m2","role":"user","created":1735000001,"content":[{"type":"toolResponse","id":"t1","toolResult":{"status":"success","value":[]}}]}}',
+      '{"type":"message","message":{"id":"m3","role":"assistant","created":1735000002,"content":[{"type":"text","text":"Hello "}]}}',
+      '{"type":"message","message":{"id":"m3","role":"assistant","created":1735000002,"content":[{"type":"text","text":"from Goose!"}]}}',
+      '{"type":"complete","total_tokens":128}',
+    ].join("\n");
+    const parsed = parseGooseStreamJson(sample);
+    assert.equal(parsed.reply, "Hello from Goose!");
+    assert.equal(parsed.error, "");
+
+    const silent = parseGooseStreamJson(
+      '{"type":"message","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"NO_REPLY"}]}}\n{"type":"complete"}',
+    );
+    assert.equal(isSilentNoReply(silent.reply), true);
+
+    const err = parseGooseStreamJson('{"type":"error","error":"Invalid API key"}');
+    assert.equal(err.error, "Invalid API key");
+    assert.equal(toGooseSessionName("chan-1:thread:root-2"), "bbchat-chan-1_thread_root-2");
+  });
+
+  it("builds BotBrain RichText AST and detects direct and broadcast mentions", () => {
+    const doc = markdownToRichText("*Bold* `code` _italic_\n- item 1");
+    assert.equal(doc.blocks.length, 2);
+    assert.deepEqual(extractMentionedHandles("Hey @Guido and @mccarthy"), ["guido", "mccarthy"]);
+    assert.equal(isMentioned("Ping @guido", "guido"), true);
+    assert.equal(isMentioned("Ping @here roll call", "guido"), true);
+    assert.equal(isMentioned("Ping @channel update", "guido"), true);
+    assert.equal(isMentioned("Ping @mccarthy", "guido"), false);
+  });
+
+  it("formats compact session-init + lightweight delta prompts and coalesces bursts", async () => {
+    const initCtx = formatRoomContext({
+      selfName: "Guido van Rossum",
+      selfHandle: "guido",
+      channelId: "01a2a281-d198-73ac-94c5-63023ea12a16",
+      channelKind: "group_direct",
+      channelName: "Guido van Rossum, John McCarthy",
+      participants: ["Alice (@alice)", "Guido van Rossum (@guido)", "John McCarthy (@mccarthy)"],
+      senderLabel: "Alice (@alice)",
+      mentionedHandles: [],
+      body: "Hi team!",
+      isSessionInit: true,
+    });
+    assert.equal(
+      initCtx,
+      "[bbchat session: you=Guido van Rossum (@guido) | room=group_dm id=01a2a281-d198-73ac-94c5-63023ea12a16 | members=Alice (@alice), Guido van Rossum (@guido), John McCarthy (@mccarthy)]\nAlice (@alice): Hi team!",
+    );
+
+    const deltaCtx = formatRoomContext({
+      selfName: "Guido van Rossum",
+      selfHandle: "guido",
+      channelId: "01a2a281-d198-73ac-94c5-63023ea12a16",
+      channelKind: "group_direct",
+      participants: ["Alice (@alice)", "Guido van Rossum (@guido)", "John McCarthy (@mccarthy)"],
+      senderLabel: "John McCarthy (@mccarthy)",
+      body: "Good morning!",
+      isSessionInit: false,
+      membersUpdated: false,
+    });
+    assert.equal(deltaCtx, "John McCarthy (@mccarthy): Good morning!");
+
+    const largeRoom = formatRoomContext({
+      selfName: "Guido van Rossum",
+      selfHandle: "guido",
+      channelId: "01a2a281-0000-0000-0000-000000000009",
+      channelKind: "public",
+      channelName: "general",
+      participants: Array.from({ length: 25 }, (_, i) => `User ${i} (@u${i})`),
+      senderLabel: "Alice (@alice)",
+      mentionedHandles: ["guido"],
+      body: "@guido thoughts?",
+      isSessionInit: true,
+    });
+    assert.match(largeRoom, /room=#general id=01a2a281-0000-0000-0000-000000000009 \| members=25 members\]/);
+    assert.match(largeRoom, /\[mentions: @guido\]/);
+
+    const batches = [];
+    const coalescer = new GroupCoalescer(50, (_k, items) => batches.push(items));
+    coalescer.push("r1", "m1");
+    assert.equal(batches.length, 1);
+    coalescer.push("r1", "m2");
+    coalescer.push("r1", "m3");
+    await new Promise((r) => setTimeout(r, 85));
+    assert.equal(batches.length, 2);
+    assert.deepEqual(batches[1], ["m2", "m3"]);
+    coalescer.clear();
+
+    const guard = new BurstGuard(2, 10_000);
+    assert.equal(guard.allow("r1", 1000), true);
+    assert.equal(guard.allow("r1", 2000), true);
+    assert.equal(guard.allow("r1", 3000), false);
+  });
+});

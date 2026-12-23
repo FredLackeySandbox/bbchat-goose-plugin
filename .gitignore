@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.*
+sessions.json
+docker/data/
+.DS_Store
+*.log

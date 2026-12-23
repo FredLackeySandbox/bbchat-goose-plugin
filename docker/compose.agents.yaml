@@ -1,0 +1,28 @@
+name: bbchat-goose-agents
+
+services:
+  goose-guido:
+    image: bbchat-goose-base:latest
+    container_name: goose-guido
+    restart: unless-stopped
+    env_file:
+      - ./data/guido/.env
+    volumes:
+      - ./data/guido:/agent-data
+    networks:
+      - botbrain-local_default
+
+  goose-mccarthy:
+    image: bbchat-goose-base:latest
+    container_name: goose-mccarthy
+    restart: unless-stopped
+    env_file:
+      - ./data/mccarthy/.env
+    volumes:
+      - ./data/mccarthy:/agent-data
+    networks:
+      - botbrain-local_default
+
+networks:
+  botbrain-local_default:
+    external: true

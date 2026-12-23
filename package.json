@@ -1,0 +1,17 @@
+{
+  "name": "bbchat-goose-plugin",
+  "version": "0.1.0",
+  "description": "Native BotBrain Chat WebSocket/REST bridge, multi-participant etiquette skill, installer, and multi-agent Docker image for Block Goose",
+  "type": "module",
+  "bin": {
+    "bbchat-goose": "./bin/bbchat-goose.mjs"
+  },
+  "scripts": {
+    "start": "node ./bin/bbchat-goose.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT"
+}

@@ -5,9 +5,11 @@ import {
   BurstGuard,
   GroupCoalescer,
   cleanReplyText,
+  computeStaggerDelayMs,
   extractMentionedHandles,
   extractReactionDirective,
   formatRoomContext,
+  isDirectMention,
   isInternalNotice,
   isMentioned,
   isSilentNoReply,
@@ -67,14 +69,52 @@ describe("bbchat-goose core", () => {
     assert.equal(toGooseSessionName("chan-1:thread:root-2"), "bbchat-chan-1_thread_root-2");
   });
 
-  it("builds BotBrain RichText AST and detects direct and broadcast mentions", () => {
+  it("builds BotBrain RichText AST and distinguishes direct vs broadcast mentions", () => {
     const doc = markdownToRichText("*Bold* `code` _italic_\n- item 1");
     assert.equal(doc.blocks.length, 2);
     assert.deepEqual(extractMentionedHandles("Hey @Guido and @mccarthy"), ["guido", "mccarthy"]);
+    assert.equal(isDirectMention("Ping @guido", "guido"), true);
+    assert.equal(isDirectMention("Ping", "guido", { user_id: "u-3" }, "u-3"), true);
+    assert.equal(isDirectMention("Ping @here roll call", "guido"), false);
+    assert.equal(isDirectMention("Ping @channel update", "guido"), false);
+    assert.equal(isDirectMention("Ping @everyone update", "guido"), false);
     assert.equal(isMentioned("Ping @guido", "guido"), true);
     assert.equal(isMentioned("Ping @here roll call", "guido"), true);
     assert.equal(isMentioned("Ping @channel update", "guido"), true);
     assert.equal(isMentioned("Ping @mccarthy", "guido"), false);
+  });
+
+  it("computes stagger delays and renders Read-the-Room roomUpdateLines & activeTypers", () => {
+    assert.equal(computeStaggerDelayMs({ isDirect: true, isDirectMention: false }), 0);
+    assert.equal(computeStaggerDelayMs({ isDirect: false, isDirectMention: true }), 0);
+    assert.equal(
+      computeStaggerDelayMs({ isDirect: false, isDirectMention: false, recentlyParticipated: true, random: () => 0 }),
+      1200,
+    );
+    assert.equal(
+      computeStaggerDelayMs({ isDirect: false, isDirectMention: false, recentlyParticipated: true, random: () => 1 }),
+      3500,
+    );
+    assert.equal(
+      computeStaggerDelayMs({ isDirect: false, isDirectMention: false, recentlyParticipated: false, random: () => 0.5 }),
+      6000,
+    );
+
+    const updatedCtx = formatRoomContext({
+      selfName: "Guido van Rossum",
+      selfHandle: "guido",
+      channelId: "ch-1",
+      channelKind: "group_direct",
+      senderLabel: "Alice (@alice)",
+      body: "Hello team!",
+      roomUpdateLines: ["- John McCarthy (@mccarthy): Hello Alice!"],
+      activeTypers: ["Grace Hopper (@grace)"],
+      isSessionInit: false,
+    });
+    assert.match(updatedCtx, /\[room activity while you waited\]/);
+    assert.match(updatedCtx, /- John McCarthy \(@mccarthy\): Hello Alice!/);
+    assert.match(updatedCtx, /\[etiquette check: if a teammate already covered this, react with \[\[REACT:👍\]\] or output NO_REPLY instead of repeating them\.\]/);
+    assert.match(updatedCtx, /\[currently typing: Grace Hopper \(@grace\)\]/);
   });
 
   it("formats compact session-init + lightweight delta prompts and coalesces bursts", async () => {
@@ -125,10 +165,11 @@ describe("bbchat-goose core", () => {
 
     const batches = [];
     const coalescer = new GroupCoalescer(50, (_k, items) => batches.push(items));
-    coalescer.push("r1", "m1");
+    coalescer.push("r1", "m1", { urgent: true, delayMs: 0 });
     assert.equal(batches.length, 1);
-    coalescer.push("r1", "m2");
-    coalescer.push("r1", "m3");
+    coalescer.push("r2", "m2", { urgent: false, delayMs: 40 });
+    coalescer.push("r2", "m3", { urgent: false, delayMs: 40 });
+    assert.equal(batches.length, 1);
     await new Promise((r) => setTimeout(r, 85));
     assert.equal(batches.length, 2);
     assert.deepEqual(batches[1], ["m2", "m3"]);
@@ -153,24 +194,24 @@ describe("bbchat-goose core", () => {
     assert.equal(r3.reaction, null);
     assert.equal(r3.remainingText, "Normal reply");
 
-    // Busy + typing-hold behavior
+    // Busy + async typing-hold behavior
     let peerTyping = true;
     const flushed = [];
     const c = new GroupCoalescer(40, (_k, items) => flushed.push(items), {
       typingHoldMaxMs: 300,
       typingStepMs: 40,
-      isPeerTyping: () => peerTyping,
+      isPeerTyping: async () => peerTyping,
     });
     c.markBusy("room1");
-    c.push("room1", "m1");
-    c.push("room1", "m2");
+    c.push("room1", "m1", { urgent: false, delayMs: 40 });
+    c.push("room1", "m2", { urgent: false, delayMs: 40 });
     assert.equal(flushed.length, 0);
     c.markIdle("room1");
     await new Promise((r) => setTimeout(r, 60));
     // Still held because peerTyping === true
     assert.equal(flushed.length, 0);
     peerTyping = false;
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 90));
     assert.equal(flushed.length, 1);
     assert.deepEqual(flushed[0], ["m1", "m2"]);
     c.clear();

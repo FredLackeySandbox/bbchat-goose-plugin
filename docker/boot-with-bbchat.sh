@@ -8,20 +8,29 @@ GOOSE_HOME_DIR="${GOOSE_CLI_HOME:-$AGENT_ROOT/goose-home}"
 mkdir -p \
   "$WORKSPACE" \
   "$GOOSE_HOME_DIR/.config/goose/skills/bbchat-goose-skill" \
+  "$GOOSE_HOME_DIR/.config/goose/skills/bbchat-etiquette" \
   "$GOOSE_HOME_DIR/.local/share/goose" \
   "$GOOSE_HOME_DIR/.local/state/goose"
 
-# Sync bundled bbchat-goose-skill into Goose skills directory
+# Sync bundled skills into Goose skills directory
 cp /opt/bbchat-goose/skills/bbchat-goose-skill/SKILL.md \
    "$GOOSE_HOME_DIR/.config/goose/skills/bbchat-goose-skill/SKILL.md"
+if [[ -f /opt/bbchat-goose/skills/bbchat-etiquette/SKILL.md ]]; then
+  cp /opt/bbchat-goose/skills/bbchat-etiquette/SKILL.md \
+     "$GOOSE_HOME_DIR/.config/goose/skills/bbchat-etiquette/SKILL.md"
+fi
 
-# Compose workspace .goosehints from agent persona + BotBrain Chat etiquette skill
+# Compose workspace .goosehints from agent persona + BotBrain Chat etiquette skills
 {
   if [[ -f "$AGENT_ROOT/AGENTS.md" ]]; then
     cat "$AGENT_ROOT/AGENTS.md"
     printf "\n\n"
   fi
   cat /opt/bbchat-goose/skills/bbchat-goose-skill/SKILL.md
+  if [[ -f /opt/bbchat-goose/skills/bbchat-etiquette/SKILL.md ]]; then
+    printf "\n\n"
+    cat /opt/bbchat-goose/skills/bbchat-etiquette/SKILL.md
+  fi
 } > "$WORKSPACE/.goosehints"
 
 export HOME="$GOOSE_HOME_DIR"
